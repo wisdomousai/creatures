@@ -66,7 +66,16 @@ export { BEACON, RAINBOW } from './bolt';
  * perspective and doors, the three.js stage, loading a model, the set's spots, the looks'
  * outfits, and the few of the crew a page talks to by name.
  */
-export { Door, depthScale, floorDepth, horizon, project } from './box';
+export {
+  Door,
+  depthAtScale,
+  depthScale,
+  eyeDistance,
+  floorDepth,
+  horizon,
+  project,
+  skyless,
+} from './box';
 export { ROOMS, type RoomPicture, type Setting } from './box-texture';
 export { loadModel, type Body } from './character';
 export { type Column } from './decor';

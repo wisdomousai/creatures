@@ -1,4 +1,12 @@
-import { clockOf, doorOf, type Room, type Setting, Painting, whenReady } from './box-texture';
+import {
+  clockOf,
+  doorOf,
+  type Room,
+  ROOMS,
+  type Setting,
+  Painting,
+  whenReady,
+} from './box-texture';
 import { ClockFace, type Make } from './clockface';
 import type { Frame } from './character';
 
@@ -16,6 +24,26 @@ const EYE_DISTANCE = 1.2;
 /** How long a room's picture takes to fade in or out (s), and how dark it goes on dark paper. */
 const FADE = 0.5;
 const NIGHT = 0.55;
+/** How long the eye takes to move to another room's (s), between the pictures. */
+const SHIFT = 0.45;
+
+/** Where the eye is for a room (RoomPicture.eye and .floor), or, part way from one room's to
+ * another's, the eye and the back wall's scale it had there (`wall`). */
+interface View {
+  eye: number;
+  floor?: number;
+  wall?: number;
+  distance?: number;
+}
+/** The box's own: the eye at EYE, the floor the frame's `depth` deep. */
+const PLAIN: View = { eye: EYE };
+const viewOf = (setting: Setting | null): View => {
+  const r = setting ? ROOMS[setting] : undefined;
+  if (r?.eye === undefined && r?.floor === undefined && r?.distance === undefined) return PLAIN;
+  return { eye: r.eye ?? EYE, floor: r.floor, distance: r.distance };
+};
+const sameView = (a: View, b: View) =>
+  a.eye === b.eye && a.floor === b.floor && a.wall === b.wall && a.distance === b.distance;
 
 type Stops = [number, string, number][];
 
@@ -220,6 +248,11 @@ export class Box {
   private setting: Setting | null = null;
   private wanted: Setting | null = null;
   private sceneryLevel = 0;
+  /** The eye moving from one room's to another's (`t` 0 .. 1): it moves while neither room's
+   * picture is up, and the next one fades in once it's there. */
+  private view: { from: View; to: View; t: number } = { from: PLAIN, to: PLAIN, t: 1 };
+  private width = 0;
+  private height = 0;
   private scenery: Painting;
   private sceneryBack: SVGGElement;
   private sceneryClip: SVGRectElement;
@@ -551,6 +584,9 @@ export class Box {
   update(frame: Frame, width: number, height: number, radius: number) {
     this.frame = frame;
     this.radius = radius;
+    this.width = width;
+    this.height = height;
+    this.stamp(frame);
     this.el.setAttribute('viewBox', `0 0 ${width} ${height}`);
     const now = new Date();
     for (const clock of this.clocks) clock.tick(now);
@@ -633,6 +669,35 @@ export class Box {
 
   private radius = 0;
 
+  /**
+   * Put the eye where it is now into the frame (Frame.eye and Frame.wall), for everything that
+   * draws in the box's perspective: nothing, in the box's own place.
+   */
+  private stamp(frame: Frame) {
+    delete frame.eye;
+    delete frame.wall;
+    delete frame.distance;
+    const { from, to, t } = this.view;
+    if (t >= 1 && sameView(to, PLAIN)) return;
+    const u = t * t * (3 - 2 * t);
+    const wall = (v: View) => v.wall ?? wallScale(frame, v.eye, v.floor);
+    const far = (v: View) => v.distance ?? EYE_DISTANCE;
+    frame.eye = from.eye + (to.eye - from.eye) * u;
+    frame.wall = wall(from) + (wall(to) - wall(from)) * u;
+    frame.distance = far(from) + (far(to) - far(from)) * u;
+  }
+
+  /** Move the eye to `to` from where it is now (at once, if `now`), and draw the box there. */
+  private aim(to: View, now: boolean) {
+    const f = this.frame!;
+    const here: View =
+      this.view.t >= 1
+        ? this.view.to
+        : { eye: f.eye ?? EYE, wall: depthScale(f, 1), distance: f.distance ?? EYE_DISTANCE };
+    this.view = now || sameView(here, to) ? { from: to, to, t: 1 } : { from: here, to, t: 0 };
+    this.update(f, this.width, this.height, this.radius);
+  }
+
   /** The room it is in now (its picture coming in, or in), or null: the white box. */
   get roomShown() {
     return this.setting;
@@ -662,7 +727,8 @@ export class Box {
   }
 
   private drawScenery(frame: Frame, radius: number) {
-    if (!this.setting) return;
+    // (While the eye is moving it's drawn once it's there.)
+    if (!this.setting || this.view.t < 1) return;
     const { left, right, top, bottom } = frame;
     const f = (n: number) => n.toFixed(1);
     for (const r of [this.sceneryClip, this.sceneryShade]) {
@@ -682,9 +748,15 @@ export class Box {
     this.sceneryBack.style.display = t > 0 ? '' : 'none';
     this.sceneryBack.setAttribute('opacity', t.toFixed(3));
     const rest = (1 - t).toFixed(3);
+    // A room seen from high above (skyless: a desk) has no corners where the box's would be,
+    // so the box's own shading of its floor and walls goes too, or its edges would show
+    // across the picture (at night most).
+    const bare = this.frame && skyless(this.frame) ? rest : '1';
     for (const s of [this.floor, this.ceiling]) {
       s.lines.setAttribute('opacity', rest);
       s.posts.setAttribute('opacity', rest);
+      s.fill.setAttribute('opacity', bare);
+      s.walls.setAttribute('opacity', bare);
     }
     this.lights();
   }
@@ -850,6 +922,12 @@ export class Box {
    * the floor under it.
    */
   private hang(frame: Frame, span: number, band: number) {
+    // (No ceiling in sight: no lamps in it.)
+    if (skyless(frame)) {
+      this.lamps.replaceChildren();
+      this.pools.replaceChildren();
+      return;
+    }
     const n = Math.max(2, Math.min(4, Math.round(span / 480)));
     const rx = clamp(span / (n * 18), 9, 22);
     const ry = Math.max(1.6, rx * (band / (span / n)) * 1.4);
@@ -925,14 +1003,19 @@ export class Box {
       return false;
     });
     // The everyday room: the one there fades out before another fades in, and a picture only
-    // fades in once it's drawn.
+    // fades in once it's drawn. Between the two the eye moves to the next room's place (at
+    // once, for the first room the box shows).
     let level = this.sceneryLevel;
     if (this.setting !== this.wanted) {
       level = Math.max(0, level - dt / FADE);
       if (level === 0) {
+        const first = !this.setting && !this.scenery.shown;
         this.setting = this.wanted;
-        if (this.setting) this.drawScenery(this.frame, this.radius);
+        this.aim(viewOf(this.setting), first);
       }
+    } else if (this.view.t < 1) {
+      this.view.t = Math.min(1, this.view.t + dt / SHIFT);
+      this.update(this.frame, this.width, this.height, this.radius);
     } else if (this.setting && this.scenery.shown === this.setting)
       level = Math.min(1, level + dt / FADE);
     if (level !== this.sceneryLevel) {
@@ -985,6 +1068,13 @@ export class Door {
     this.at = at;
     this.depth = depth;
     this.fit = fit ?? null;
+  }
+
+  /** Can it be used now? With the eye above the frame (a room seen from high up, Frame.eye
+   * below 0) only the hatches in the floor: the ceiling is out of sight, and the walls are a
+   * desk's wall rather than a room's, with no way through them. */
+  get usable() {
+    return this.kind === 'floor' || !(this.frame && skyless(this.frame));
   }
 
   /** On the floor (the bottom edge) or the ceiling (the top). */
@@ -1203,7 +1293,7 @@ export class Door {
   private leafAt(sh: { x0: number; x1: number }, u: number) {
     const f = this.frame;
     const vx = (f.left + f.right) / 2;
-    const eye = (f.bottom - f.top) * EYE_DISTANCE;
+    const eye = eyeDistance(f);
     const W = sh.x1 - sh.x0;
     const k = eye / (eye + u * W * Math.sin(this.turned));
     return { x: vx + (sh.x0 + u * W * Math.cos(this.turned) - vx) * k, k };
@@ -1305,19 +1395,43 @@ function clamp(x: number, lo: number, hi: number) {
   return Math.min(hi, Math.max(lo, x));
 }
 
-/** The eye's height on the page, which is where the vanishing point is. */
+/** Is the eye above the frame's top (Frame.eye below 0)? Then the ceiling is out of sight, and
+ * nothing hangs from it or comes through it. */
+export function skyless(frame: Frame) {
+  return (frame.eye ?? EYE) < 0;
+}
+
+/** The eye's height on the page, which is where the vanishing point is: the room's own
+ * (Frame.eye), or EYE. */
 export function horizon(frame: Frame) {
-  return frame.top + (frame.bottom - frame.top) * EYE;
+  return frame.top + (frame.bottom - frame.top) * (frame.eye ?? EYE);
+}
+
+/**
+ * The back wall's scale with the eye at `eye` (a share of the frame's height from the top):
+ * the floor `floor` of the frame's height deep on screen, or else `frame.depth` px (and the
+ * back wall at least three quarters of the front, on a short frame).
+ */
+function wallScale(frame: Frame, eye: number, floor?: number) {
+  const below = frame.bottom - (frame.top + (frame.bottom - frame.top) * eye);
+  if (floor !== undefined)
+    return clamp(1 - (floor * (frame.bottom - frame.top)) / Math.max(below, 1), 0.1, 1);
+  return 1 - frame.depth / Math.max(below, frame.depth * 4);
 }
 
 /**
  * How much smaller something is `depth` (0 at the front, 1 at the back wall) into the
- * box: the back wall is the frame shrunk toward the vanishing point, so that the floor
- * is `frame.depth` deep on screen.
+ * box: the back wall is the frame shrunk toward the vanishing point, by the room's scale
+ * (Frame.wall) or so that the floor is `frame.depth` deep on screen.
  */
 export function depthScale(frame: Frame, depth: number) {
   if (frame.flat) return 1;
-  return 1 - (depth * frame.depth) / Math.max(frame.bottom - horizon(frame), frame.depth * 4);
+  return 1 - depth * (1 - (frame.wall ?? wallScale(frame, frame.eye ?? EYE)));
+}
+
+/** How far back (0 front .. 1 back wall) things are drawn at scale `k`: depthScale undone. */
+export function depthAtScale(frame: Frame, k: number) {
+  return (1 - k) / (1 - depthScale(frame, 1) || 1e-6);
 }
 
 /**
@@ -1328,8 +1442,13 @@ export function depthScale(frame: Frame, depth: number) {
  */
 export function floorDepth(frame: Frame) {
   if (frame.flat) return frame.depth;
-  const eye = (frame.bottom - frame.top) * EYE_DISTANCE;
-  return eye * (1 / depthScale(frame, 1) - 1);
+  return eyeDistance(frame) * (1 / depthScale(frame, 1) - 1);
+}
+
+/** How far the eye is from the front of the box (px): the room's (Frame.distance), or
+ * EYE_DISTANCE frame heights. */
+export function eyeDistance(frame: Frame) {
+  return (frame.bottom - frame.top) * (frame.distance ?? EYE_DISTANCE);
 }
 
 /** The room's shape for its pictures (box-texture.ts): the frame, the back wall's corners,
@@ -1351,7 +1470,7 @@ function roomOf(frame: Frame): Room {
     k,
     vx,
     vy,
-    eye: (bottom - top) * EYE_DISTANCE,
+    eye: eyeDistance(frame),
   };
 }
 

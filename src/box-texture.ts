@@ -47,6 +47,27 @@ export interface RoomPicture {
   /** A wall clock on its back wall, kept going: the ring's middle and its two radii, across
    * and down, in px as `back`'s. */
   clock?: [number, number, number, number];
+  /** Where the eye is while this room is up, as a share of the frame's height from the top
+   * (the box's own is 0.36): 0 puts it level with the frame's top edge, so the room is seen
+   * from higher up and its ceiling is out of sight. The box moves its eye there between one
+   * room's picture fading out and the next one's fading in. */
+  eye?: number;
+  /** How much of the frame's height the floor takes while this room is up, from the front lip
+   * to the foot of the back wall (unset: the frame's `depth` in px, as in every other room).
+   * A deep floor makes the back wall smaller: its scale is 1 - floor / (1 - eye). With the eye
+   * above the frame (below 0) the back wall can stay nearly as wide as the front while the
+   * floor is deep on screen: a desk top seen from above. */
+  floor?: number;
+  /** How far the eye is from the front of the box while this room is up, in frame heights
+   * (unset: 1.2). Further makes the floor deeper in the box's own terms (floorDepth) and the
+   * view onto it flatter: what the crew and set pieces walk across, and how much of their tops
+   * a page that tilts them toward the eye shows. */
+  distance?: number;
+  /** The picture's back wall is one plain wall that runs out to its left and right edges, with
+   * no side walls drawn in it (a desk against a wall). On a frame narrower than the picture
+   * the back wall shows the picture's middle, and the box's side walls then go on from the
+   * edges of that middle, so the wall reads as one. */
+  oneWall?: boolean;
 }
 
 const BUILT_IN = {
@@ -293,10 +314,13 @@ export function paintRoom(setting: Setting, room: Room, scale = 1): HTMLCanvasEl
 
   // The side walls, column by column, the same way: each column as far back in the picture as
   // it is in the box, from the ceiling's corner to the floor's.
-  for (const [[sx, sy], edge, from, to0, step] of [
-    [to.left, p.l, bl, left, -d],
-    [to.right, p.r, br, right, d],
+  // (One plain wall cut to its middle on a narrow frame: the side walls go on from the cut.)
+  const cut = ROOMS[setting].oneWall && pieces.length === 1 ? pieces[0][2] * (p.r - p.l) : 0;
+  for (const [[sx0, sy], edge, from, to0, step] of [
+    [to.left, p.l + cut, bl, left, -d],
+    [to.right, p.r - cut, br, right, d],
   ] as const) {
+    const sx = sx0 + (step < 0 ? cut : -cut);
     const m = (x: number) => (x - vx) / (from - vx);
     const col = (pm: number) => sx + (edge - sx) * pm;
     for (let x = from; step > 0 ? x < to0 : x > to0; x += step) {

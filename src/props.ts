@@ -19,7 +19,7 @@ import {
   TubeGeometry,
   Vector3,
 } from 'three';
-import { type Door, depthScale, floorDepth, horizon, project } from './box';
+import { type Door, depthAtScale, depthScale, floorDepth, horizon, project } from './box';
 import { type Body, type Character, clamp, type Env, type Frame, shadowTexture } from './character';
 import { dress, type LookName, type Outfit } from './looks';
 import { Puppet, sanitize } from './puppet';
@@ -678,12 +678,11 @@ export class Prop implements Body {
     const deep = floorDepth(f);
     const vx = (f.left + f.right) / 2;
     const vy = horizon(f);
-    const reach = Math.max(f.bottom - vy, f.depth * 4);
     const { x: rx, z: rz } = this.footprint(f);
     const k = clamp((h.y + h.dy - vy) / (f.bottom - vy), depthScale(f, 1), 1);
     const near = Math.min(0.3, rz / deep + 0.03);
     const far = Math.max(near, Math.min(1 - Math.min(0.3, rz / deep), (f.back ?? 1) - rz / deep));
-    const depth = clamp(((1 - k) * reach) / f.depth, near, far);
+    const depth = clamp(depthAtScale(f, k), near, far);
     const s = clamp(vx + (h.x + h.dx - vx) / depthScale(f, depth), f.left + rx, f.right - rx);
     const a = Math.min(1, dt * 14);
     const was = { s: this.s, z: this.depth * deep };

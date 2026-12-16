@@ -12,7 +12,7 @@ import {
   Shape,
   Vector3,
 } from 'three';
-import { type Box, type Door, depthScale, floorDepth, horizon, project } from './box';
+import { type Box, type Door, depthAtScale, depthScale, floorDepth, horizon, project } from './box';
 import {
   type Body,
   type Character,
@@ -572,11 +572,10 @@ export class Piece implements Body {
     this.apart = null;
     const vx = (f.left + f.right) / 2;
     const vy = horizon(f);
-    const reach = Math.max(f.bottom - vy, f.depth * 4);
     const k = clamp((h.y + h.dy - vy) / (f.bottom - vy), depthScale(f, 1), 1);
     const mine = this.footprint(f);
     const far = (f.back ?? 1) - mine.z / floorDepth(f);
-    const depth = clamp(((1 - k) * reach) / f.depth, this.kind.flat ? 0 : 0.05, Math.max(0.3, far));
+    const depth = clamp(depthAtScale(f, k), this.kind.flat ? 0 : 0.05, Math.max(0.3, far));
     const kd = depthScale(f, depth);
     const margin = mine.x + f.bot * 0.2;
     this.depth = depth;

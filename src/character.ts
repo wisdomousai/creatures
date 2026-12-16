@@ -15,7 +15,15 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { type Expression, Face, type FaceLayout } from './face';
-import { depthScale, type Door, type DoorKind, floorDepth, horizon, project } from './box';
+import {
+  depthAtScale,
+  depthScale,
+  type Door,
+  type DoorKind,
+  floorDepth,
+  horizon,
+  project,
+} from './box';
 import { dress, type FlameStyle, glowColour, type LookName, type Outfit } from './looks';
 import { type Feel, Puppet } from './puppet';
 import { Spring, wobble } from './spring';
@@ -45,6 +53,15 @@ export interface Frame {
   /** How far back anything in the room goes (0..1), if not to the back wall: up to the
    * monitor standing at the back, never behind it. Only a door takes anyone further. */
   back?: number;
+  /** Where the eye is, as a share of the frame's height from the top (unset: 0.36). The box
+   * sets it, with `wall`, from the room that's up (RoomPicture.eye), and moves both when the
+   * room changes; horizon(), depthScale(), floorDepth() and project() read them. */
+  eye?: number;
+  /** The back wall's scale, the front's being 1 (unset: from `depth`, as depthScale says). */
+  wall?: number;
+  /** How far the eye is from the front of the box, in frame heights (unset: 1.2), set by the
+   * box from the room that's up (RoomPicture.distance), as `eye` is. */
+  distance?: number;
   /**
    * Laid flat, as a floor in a three.js world, not drawn on a page in perspective: nothing
    * shrinks going back, the floor is `depth` px deep, and the crew are placed that far back
@@ -648,7 +665,7 @@ export abstract class Character {
     let best: Door | null = null;
     let bestD = Infinity;
     for (const d of this.doors) {
-      if (d.user || d.edge !== this.edge) continue;
+      if (d.user || !d.usable || d.edge !== this.edge) continue;
       const out = d.spots(this.footprint(frame)).outside;
       const dist = Math.hypot(out.s - here.x, out.depth * deep - here.z);
       if (dist < bestD) [best, bestD] = [d, dist];
@@ -1130,7 +1147,7 @@ export abstract class Character {
     if (this.edge === 'bottom' && this.inBox) {
       // How far back the floor is under it there (the back wall's foot, if it's up the wall).
       const k = clamp((y - vy) / (f.bottom - vy), depthScale(f, 1), 1);
-      const depth = ((1 - k) * Math.max(f.bottom - vy, f.depth * 4)) / f.depth;
+      const depth = depthAtScale(f, k);
       this.walkTo(vx + (x - vx) / k, clamp(depth, 0, 1));
       return;
     }

@@ -272,6 +272,12 @@ crew.box?.room('galley');
 dress(board, 'colour', { model: 'set-comicboard-galley' });
 ```
 
+A room can also have its own eye. `eye: 0` puts the vanishing point level with the top of the
+frame, and `floor: 0.42` makes the floor 42% of the frame's height deep, so you look down onto
+it as onto a desk top. Paint the picture for that view. When the room changes, the old
+picture fades out, the box moves its eye to the new room's, and the crew's feet, shadows and set
+pieces move with it before the new picture fades in.
+
 ## Your turn
 
 Copy Digby and change him into something else. The steps, and the mistakes worth not

@@ -9,7 +9,15 @@ import {
   Vector3,
 } from 'three';
 import { assetUrl } from './assets';
-import { type Box, type Door, depthScale, floorDepth, horizon, project } from './box';
+import {
+  type Box,
+  type Door,
+  depthScale,
+  floorDepth,
+  horizon,
+  project,
+  skyless,
+} from './box';
 import { type Character, clamp, type Env, type Frame, loadModel, type Top } from './character';
 import { dress, type LookName, type Outfit } from './looks';
 import { type Feel, Puppet } from './puppet';
@@ -522,6 +530,8 @@ export class Decor {
   private hung: Hanging[] = [];
   private loading = new Set<string>();
   private wanted: string[] = [];
+  /** The ceiling out of sight (skyless), as last seen. */
+  private skyless = false;
   private look: LookName = 'ink';
   private last = new Map<object, { x: number; y: number }>();
   private hits = new Map<Hanging, HTMLElement>();
@@ -541,11 +551,13 @@ export class Decor {
     return this.hung.filter((h) => h.want > 0).map((h) => h.name);
   }
 
-  /** Hang these (by name); anything else hanging goes back up. */
+  /** Hang these (by name); anything else hanging goes back up. With no ceiling in sight (the
+   * eye above the frame: skyless) they're only remembered, and come down once there is. */
   show(names: string[], frame: Frame) {
     this.frame = frame;
     this.wanted = names.filter((n) => KINDS[n]);
-    for (const h of this.hung) if (!this.wanted.includes(h.name)) h.raise();
+    for (const h of this.hung) if (!this.wanted.includes(h.name) || this.skyless) h.raise();
+    if (this.skyless) return;
     // Let the new ones down a moment after the old ones start up.
     this.wanted.forEach((name, i) => {
       const there = this.hung.find((h) => h.name === name);
@@ -570,7 +582,10 @@ export class Decor {
       this.scene.add(h.holder);
       this.hung.push(h);
       this.hitArea(h);
-      setTimeout(() => h.lower(), delay);
+      // (The ceiling may have gone out of sight while it loaded: then it waits up there.)
+      setTimeout(() => {
+        if (!this.skyless && this.wanted.includes(name)) h.lower();
+      }, delay);
     });
   }
 
@@ -654,6 +669,11 @@ export class Decor {
 
   update(dt: number, env: Env) {
     const f = (this.frame = env.frame);
+    // The ceiling going out of sight (or coming back): all of them up into it (or down again).
+    if (skyless(f) !== this.skyless) {
+      this.skyless = skyless(f);
+      this.show(this.wanted, f);
+    }
     // The mouse brushing past sets them swinging; so does anyone flying into them.
     const movers: { key: object; x: number; y: number; depth: number }[] = [];
     if (env.pointer.present && env.time - env.pointer.at < 0.2)

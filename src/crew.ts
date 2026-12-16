@@ -1016,7 +1016,7 @@ export class Crew {
     const f = this.frame;
     const others = this.onStage().filter((m) => m !== member);
     const doors = this.box.doors.filter((d) => {
-      if (d.user || !member.spec.edges.includes(d.edge)) return false;
+      if (d.user || !d.usable || !member.spec.edges.includes(d.edge)) return false;
       if (member.doorKinds && !member.doorKinds.includes(d.kind)) return false;
       const fp = member.footprint(f);
       const out = d.spots(fp).outside;
@@ -1151,7 +1151,9 @@ export class Crew {
   }
 
   private tick(now: number) {
-    const dt = Math.min((now - this.last) / 1000, 1 / 20);
+    // The first frame after start() can carry a timestamp from before it (Chrome reuses the
+    // last frame's time when the page drew nothing for a while), so a step is never negative.
+    const dt = Math.max(0, Math.min((now - this.last) / 1000, 1 / 20));
     this.last = now;
     this.time += dt;
     const onStage = this.onStage();

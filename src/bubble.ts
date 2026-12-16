@@ -39,6 +39,9 @@ const MARGIN = 12;
 const TAIL = 8;
 /** How quickly it eases over (/s): critically damped, it's there in about 0.4 s. */
 const STIFF = 12;
+/** Its spring steps this long at a time (s), however long the frames are, so it eases the
+ * same at 20 fps as at 120. */
+const STEP = 1 / 120;
 /** How long the point's average takes to come round (s). */
 const SETTLE = 0.6;
 /** How long the highest the head has been is remembered (s): more than a bob. */
@@ -60,6 +63,8 @@ export class Bubble {
   /** Its top left, and how fast that's moving. */
   private pos: Point | null = null;
   private vel: Point = { x: 0, y: 0 };
+  /** Time its spring hasn't stepped through yet (s, under one STEP). */
+  private owed = 0;
   /** What it last wrote, so a frame that changes nothing writes nothing. */
   private written = '';
   private frame = 0;
@@ -171,6 +176,7 @@ export class Bubble {
     this.steady = null;
     this.heights = [];
     this.pos = null;
+    this.owed = 0;
     cancelAnimationFrame(this.frame);
     this.step(performance.now());
     requestAnimationFrame(() => this.open && this.el.classList.add('on'));
@@ -217,10 +223,17 @@ export class Bubble {
     };
     if (!this.pos) this.pos = { ...to };
     else {
-      // Critically damped: it eases over and stops there, no overshoot.
+      // Critically damped: it eases over and stops there, no overshoot. It steps in fixed
+      // steps (STEP) through the time owed, as the package's FixedSpring does; what's left
+      // over is owed to the next frame.
+      this.owed += dt;
+      const steps = Math.floor(this.owed / STEP);
+      this.owed -= steps * STEP;
       for (const k of ['x', 'y'] as const) {
-        this.vel[k] += (STIFF * STIFF * (to[k] - this.pos[k]) - 2 * STIFF * this.vel[k]) * dt;
-        this.pos[k] += this.vel[k] * dt;
+        for (let i = 0; i < steps; i++) {
+          this.vel[k] += (STIFF * STIFF * (to[k] - this.pos[k]) - 2 * STIFF * this.vel[k]) * STEP;
+          this.pos[k] += this.vel[k] * STEP;
+        }
         if (Math.abs(to[k] - this.pos[k]) < 0.25 && Math.abs(this.vel[k]) < 1) {
           this.pos[k] = to[k];
           this.vel[k] = 0;
