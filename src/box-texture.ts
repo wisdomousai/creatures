@@ -32,14 +32,17 @@ import { pixelRatio } from './stage';
  * made (ROOMS.galley = { picture: '/rooms/galley.webp', ... }; then box.room('galley')).
  */
 export interface RoomPicture {
-  /** The picture, 3:2 and 4K: a file under the models folder, or a whole address. */
-  picture: string;
+  /** The picture, 3:2 and 4K: a file under the models folder, or a whole address. Left out, the
+   * room has none: the box shows nothing of its own while the room is up (its lines and
+   * lights fade out as for a picture), and the page draws the room behind the crew itself,
+   * faded in and out with Box.roomLevel. `back` and `corners` are then not used. */
+  picture?: string;
   /** Where the room is in it, in px of it at 1536 by 1024 (DRAFT: the size the package's
    * were drawn at, before they were made 4K): its back wall (left, top, right, bottom), and
    * where its four corners (top left, top right, bottom left, bottom right) run out of the
    * picture's left or right edge, down it. */
-  back: [number, number, number, number];
-  corners: [number, number, number, number];
+  back?: [number, number, number, number];
+  corners?: [number, number, number, number];
   /** A touch of dark over it all (the library's, so its lamps have something to light). */
   dim?: number;
   /** Under the picture, wherever it doesn't quite reach. */
@@ -68,6 +71,16 @@ export interface RoomPicture {
    * the back wall shows the picture's middle, and the box's side walls then go on from the
    * edges of that middle, so the wall reads as one. */
   oneWall?: boolean;
+  /**
+   * 'eye': the crew's camera moves to the room's eye while it is up (Stage.aim), a level
+   * camera there with its image shifted so the front of the box stays pixel for pixel, so
+   * everything is drawn from where the room is seen from, tops showing as the eye looks down
+   * on them and verticals kept vertical. The crew stand at their real depth (atDepth), and
+   * the box's perspective (depthScale) is the camera's own. Unset: the plain camera, far off
+   * in front of the window's middle, as in every other room. The box moves between the two
+   * with its eye, between the pictures.
+   */
+  camera?: 'eye';
 }
 
 const BUILT_IN = {
@@ -147,9 +160,12 @@ const loading = new Map<string, Promise<void>>();
 export function whenReady(setting: Setting, fn: () => void) {
   if (typeof document === 'undefined' || !ROOMS[setting]) return;
   let ready = loading.get(setting);
+  const file = ROOMS[setting].picture;
+  // (A room without a picture is ready at once: there's nothing to load.)
+  if (!ready && !file) ready = Promise.resolve();
   if (!ready) {
     const image = new Image();
-    image.src = assetUrl(ROOMS[setting].picture);
+    image.src = assetUrl(file!);
     ready = image.decode().then(() => {
       pictures.set(setting, image);
     });
@@ -176,7 +192,7 @@ const meet = ([ax, ay]: Point, [bx, by]: Point, [cx, cy]: Point, [dx, dy]: Point
  * as shares of the back wall's width: the two ends at the scale up goes at, the middle between.
  */
 function fit(setting: Setting, [w, h]: [number, number], room: Room) {
-  const { back, corners } = ROOMS[setting];
+  const { back = [0, 0, DRAFT, DRAFT], corners = [0, 0, DRAFT, DRAFT] } = ROOMS[setting];
   const at = w / DRAFT;
   const [l, t, r, b] = back.map((n) => n * at);
   const [tl, tr, bl, br] = corners.map((n) => n * at);
@@ -251,7 +267,7 @@ export function paintRoom(setting: Setting, room: Room, scale = 1): HTMLCanvasEl
   // is read off it near one to one: strips read off the whole 4K picture, each smoothed on its
   // own, take seconds to draw.
   const [w, h] = [picture.naturalWidth, picture.naturalHeight];
-  const [, wallTop, , wallFoot] = ROOMS[setting].back;
+  const [, wallTop, , wallFoot] = ROOMS[setting].back ?? [0, 0, DRAFT, DRAFT];
   const near = Math.min(1, (((fb - cb) * scale) / ((wallFoot - wallTop) * (w / DRAFT))) * 1.25);
   const source = document.createElement('canvas');
   source.width = Math.round(w * near);
@@ -448,6 +464,18 @@ export class Painting {
       .join()}`;
     if (key === this.key) return;
     const image = this.image;
+    // A room with no picture of its own (the page draws it): nothing in the image, and it's
+    // shown at once.
+    if (!ROOMS[setting]?.picture) {
+      this.key = key;
+      this.turn++;
+      image.removeAttribute('href');
+      this.leave();
+      this.url = '';
+      this.shown = setting;
+      drawn?.();
+      return;
+    }
     image.setAttribute('x', room.left.toFixed(1));
     image.setAttribute('y', room.top.toFixed(1));
     image.setAttribute('width', (room.right - room.left).toFixed(1));

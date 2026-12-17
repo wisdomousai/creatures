@@ -16,6 +16,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { type Expression, Face, type FaceLayout } from './face';
 import {
+  atDepth,
   depthAtScale,
   depthScale,
   type Door,
@@ -62,6 +63,12 @@ export interface Frame {
   /** How far the eye is from the front of the box, in frame heights (unset: 1.2), set by the
    * box from the room that's up (RoomPicture.distance), as `eye` is. */
   distance?: number;
+  /** How far the crew's camera has moved to the room's eye (0 .. 1; unset: not at all), and
+   * where it is then, in viewport px (`z` how far in front of the front of the box): set by the
+   * box for a room seen through its eye (RoomPicture.camera). The crew stand at their real
+   * depth then (atDepth), and depthScale() is the camera's. */
+  lens?: number;
+  camera?: { x: number; y: number; z: number };
   /**
    * Laid flat, as a floor in a three.js world, not drawn on a page in perspective: nothing
    * shrinks going back, the floor is `depth` px deep, and the crew are placed that far back
@@ -439,6 +446,10 @@ export abstract class Character {
   protected floorFrame: Frame | null = null;
   /** Turns off clipping at the frame line (to sit with legs over it, say). */
   protected unclipped = false;
+  /** Cut at the frame line and the side it walks in from (as it is by default). A room seen
+   * through an eye that moves off it (a camera standing back) can turn this off, so the crew
+   * show beyond the frame's lines. */
+  clipped = true;
   private look: LookName = 'ink';
   /** Its soft shadow card on the floor: off where the scene's own lights cast it a real
    * shadow (Roam's `castShadows`). */
@@ -557,6 +568,18 @@ export abstract class Character {
     this.onEnter();
   }
 
+  /** Just come on stage (enter()): in its place at once, risen, as far back as it was to
+   * go, and here, with no walk or rise in. */
+  appear() {
+    if (this.state !== 'entering' || this.door || this.fromGlass) return;
+    if (this.goal !== null) this.s = this.goal;
+    this.goal = null;
+    this.h = 0;
+    this.depth = this.depthGoal;
+    this.rise.snap(1);
+    this.arrived();
+  }
+
   /** Come on stage through one of the box's doors: it opens, out it comes, it shuts. */
   enterBy(frame: Frame, door: Door) {
     this.enter(frame, door.edge, door.x);
@@ -626,6 +649,9 @@ export abstract class Character {
   leave(by?: 'rise' | Door) {
     if (this.state === 'leaving' || this.state === 'gone') return;
     if (this.anchored && (!by || by === 'rise')) return;
+    // Still coming in by a door: back out the way it came, else the door, once it had come
+    // through, would bring it on stage after all.
+    if (this.door && this.doorWay === 'in') return this.backOut(this.door);
     this.state = 'leaving';
     this.leaveBy = by === 'rise' ? 'rise' : this.spec.entrance;
     this.depthGoal = 0;
@@ -639,6 +665,35 @@ export abstract class Character {
       this.leaveBy = 'door';
     }
     this.onLeave();
+  }
+
+  /** Called back while still on its way out (its room has come up again before it was out of
+   * sight): off at once, as if it had gone, so it can be called in again straight away (the
+   * crew calls no one still on stage). True if it was on its way out. */
+  recall() {
+    if (this.state !== 'leaving') return false;
+    this.gone();
+    return true;
+  }
+
+  /** Told to go while still coming in by `door`: back through it and gone (a hatch: down or
+   * up out of it again); still waiting behind a wall's door for it to open, it never came on,
+   * so it is gone at once. */
+  private backOut(door: Door) {
+    const hatch = door.kind === 'floor' || door.kind === 'ceiling';
+    const frame = this.floorFrame;
+    this.state = 'leaving';
+    this.leaveBy = 'door';
+    this.onLeave();
+    if (!hatch && (this.doorStep === 'wait' || !frame)) return this.gone();
+    this.doorWay = 'out';
+    this.doorStep = 'through';
+    this.doorTime = 0;
+    door.want = 1;
+    if (hatch || !frame) return;
+    const { inside } = door.spots(this.footprint(frame));
+    this.goal = inside.s;
+    this.depthGoal = inside.depth;
   }
 
   /** Is it going out at the start of the edge (the left, on the floor)? Where it was told, else
@@ -1878,6 +1933,13 @@ export abstract class Character {
     // (Laid flat in a world, back is back: as far as it walked.)
     const back = frame.flat ? this.depth * floorDepth(frame) : this.depth * frame.depth * 3;
     this.holder.position.set(foot.x, -foot.y, -back + this.forth);
+    // Seen through the room's eye: at its real depth and size, on the eye's line through
+    // where the page has it (atDepth).
+    if (frame.camera && !frame.flat) {
+      const at = atDepth(frame, foot.x, foot.y, this.depth);
+      this.holder.position.set(at.x, at.y, at.z + this.forth);
+      this.holder.scale.multiplyScalar(at.scale);
+    }
     this.placeShadow(frame);
     this.holder.rotation.z = this.free ? 0 : ANGLE[this.edge];
     this.pivot.rotation.z = this.free ? this.free.tilt : 0;
@@ -1892,8 +1954,9 @@ export abstract class Character {
         plane.constant = e[2];
       } else plane.constant = 1e6;
     });
-    if (this.free || this.unclipped || frame.flat) {
+    if (this.free || this.unclipped || !this.clipped || frame.flat) {
       edgePlane.constant = sidePlane.constant = 1e6;
+      this.throughEye(frame);
       return;
     }
     // A plane keeps what is on its normal's side: n·p + c >= 0, in world px (y up).
@@ -1915,6 +1978,25 @@ export abstract class Character {
       }
       sidePlane.constant = nearStart ? -lo : hi;
     } else sidePlane.constant = 1e6;
+    this.throughEye(frame);
+  }
+
+  /**
+   * Seen through the room's eye (Frame.camera), each cut is the plane through the eye and its
+   * line on the front of the box, so it keeps what is drawn on its side of that line, at
+   * whatever depth: as the cuts on the front's plane do for the crew standing just behind it.
+   */
+  private throughEye(frame: Frame) {
+    const c = frame.camera;
+    if (!c || frame.flat) return;
+    for (const p of this.planes) {
+      if (p.constant >= 1e6) continue;
+      const n = p.normal;
+      n.z = -(n.x * c.x - n.y * c.y + p.constant) / c.z;
+      const len = n.length() || 1;
+      n.divideScalar(len);
+      p.constant /= len;
+    }
   }
 
   /**
@@ -1928,7 +2010,7 @@ export abstract class Character {
     const lift = clamp(1 - this.h / (this.heightPx * 0.6), 0, 1);
     const shown = clamp(this.rise.y, 0, 1);
     this.shadow.material.opacity = 0.2 * lift * shown;
-    if (frame.flat) {
+    if (frame.flat || frame.camera) {
       // Flat on the floor under its feet, a pool round them.
       this.shadow.rotation.x = -Math.PI / 2;
       this.shadow.scale.set(this.spec.width * (1.2 - 0.3 * (1 - lift)), this.spec.width * 0.9, 1);
@@ -1955,6 +2037,21 @@ export abstract class Character {
     const side = { x: (-up.y / len) * (w / 2), y: (up.x / len) * (w / 2) };
     const xs = [foot.x + side.x, foot.x - side.x, foot.x + up.x + side.x, foot.x + up.x - side.x];
     const ys = [foot.y + side.y, foot.y - side.y, foot.y + up.y + side.y, foot.y + up.y - side.y];
+    // Seen through the room's eye, its top shows behind its front and its front comes down in
+    // front of its foot: the box takes in its footprint, front to back, at its height.
+    if (frame.camera && !this.free && this.edge === 'bottom' && !frame.flat) {
+      const k = depthScale(frame, this.depth);
+      const half = this.footprint(frame).z / (floorDepth(frame) || 1);
+      const vx = (frame.left + frame.right) / 2;
+      const vy = horizon(frame);
+      for (const d of [this.depth - half, this.depth + half]) {
+        const r = depthScale(frame, d) / k;
+        for (const i of [0, 1, 2, 3]) {
+          xs.push(vx + (xs[i] - vx) * r);
+          ys.push(vy + (ys[i] - vy) * r);
+        }
+      }
+    }
     const x = Math.min(...xs);
     const y = Math.min(...ys);
     return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };

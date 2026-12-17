@@ -9,6 +9,7 @@ import {
 } from './box-texture';
 import { ClockFace, type Make } from './clockface';
 import type { Frame } from './character';
+import { farEye } from './stage';
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -34,16 +35,34 @@ interface View {
   floor?: number;
   wall?: number;
   distance?: number;
+  /** How far the crew's camera is at the room's eye (RoomPicture.camera): 0 the plain one, far
+   * off in front of the window's middle, 1 at the eye (Frame.lens). */
+  lens?: number;
 }
 /** The box's own: the eye at EYE, the floor the frame's `depth` deep. */
 const PLAIN: View = { eye: EYE };
 const viewOf = (setting: Setting | null): View => {
   const r = setting ? ROOMS[setting] : undefined;
-  if (r?.eye === undefined && r?.floor === undefined && r?.distance === undefined) return PLAIN;
-  return { eye: r.eye ?? EYE, floor: r.floor, distance: r.distance };
+  if (
+    r?.eye === undefined &&
+    r?.floor === undefined &&
+    r?.distance === undefined &&
+    r?.camera === undefined
+  )
+    return PLAIN;
+  return {
+    eye: r.eye ?? EYE,
+    floor: r.floor,
+    distance: r.distance,
+    lens: r.camera === 'eye' ? 1 : 0,
+  };
 };
 const sameView = (a: View, b: View) =>
-  a.eye === b.eye && a.floor === b.floor && a.wall === b.wall && a.distance === b.distance;
+  a.eye === b.eye &&
+  a.floor === b.floor &&
+  a.wall === b.wall &&
+  a.distance === b.distance &&
+  (a.lens ?? 0) === (b.lens ?? 0);
 
 type Stops = [number, string, number][];
 
@@ -677,6 +696,8 @@ export class Box {
     delete frame.eye;
     delete frame.wall;
     delete frame.distance;
+    delete frame.lens;
+    delete frame.camera;
     const { from, to, t } = this.view;
     if (t >= 1 && sameView(to, PLAIN)) return;
     const u = t * t * (3 - 2 * t);
@@ -685,6 +706,18 @@ export class Box {
     frame.eye = from.eye + (to.eye - from.eye) * u;
     frame.wall = wall(from) + (wall(to) - wall(from)) * u;
     frame.distance = far(from) + (far(to) - far(from)) * u;
+    const lens = (from.lens ?? 0) + ((to.lens ?? 0) - (from.lens ?? 0)) * u;
+    if (lens <= 0 || !this.width || !this.height) return;
+    // The crew's camera, part way from the plain one to the room's eye (each keeps the front
+    // of the box pixel for pixel, so the one between does too).
+    frame.lens = lens;
+    const plain = farEye(this.width, this.height);
+    const eye = { x: (frame.left + frame.right) / 2, y: horizon(frame), z: eyeDistance(frame) };
+    frame.camera = {
+      x: plain.x + (eye.x - plain.x) * lens,
+      y: plain.y + (eye.y - plain.y) * lens,
+      z: plain.z + (eye.z - plain.z) * lens,
+    };
   }
 
   /** Move the eye to `to` from where it is now (at once, if `now`), and draw the box there. */
@@ -693,7 +726,12 @@ export class Box {
     const here: View =
       this.view.t >= 1
         ? this.view.to
-        : { eye: f.eye ?? EYE, wall: depthScale(f, 1), distance: f.distance ?? EYE_DISTANCE };
+        : {
+            eye: f.eye ?? EYE,
+            wall: depthScale(f, 1),
+            distance: f.distance ?? EYE_DISTANCE,
+            lens: f.lens ?? 0,
+          };
     this.view = now || sameView(here, to) ? { from: to, to, t: 1 } : { from: here, to, t: 0 };
     this.update(f, this.width, this.height, this.radius);
   }
@@ -701,6 +739,12 @@ export class Box {
   /** The room it is in now (its picture coming in, or in), or null: the white box. */
   get roomShown() {
     return this.setting;
+  }
+
+  /** How far the room's picture is in (0 .. 1): what a page drawing a room without a picture
+   * of its own (RoomPicture.picture) fades its drawing by. */
+  get roomLevel() {
+    return this.sceneryLevel;
   }
 
   /**
@@ -1006,6 +1050,15 @@ export class Box {
     // fades in once it's drawn. Between the two the eye moves to the next room's place (at
     // once, for the first room the box shows).
     let level = this.sceneryLevel;
+    // A room's eye changed while it's up (a site working its eye out from the window's shape):
+    // the box takes it at once.
+    if (this.setting && this.setting === this.wanted && this.view.t >= 1 && this.frame) {
+      const v = viewOf(this.setting);
+      if (!sameView(v, this.view.to)) {
+        this.view = { from: v, to: v, t: 1 };
+        this.update(this.frame, this.width, this.height, this.radius);
+      }
+    }
     if (this.setting !== this.wanted) {
       level = Math.max(0, level - dt / FADE);
       if (level === 0) {
@@ -1426,12 +1479,46 @@ function wallScale(frame: Frame, eye: number, floor?: number) {
  */
 export function depthScale(frame: Frame, depth: number) {
   if (frame.flat) return 1;
-  return 1 - depth * (1 - (frame.wall ?? wallScale(frame, frame.eye ?? EYE)));
+  const wall = frame.wall ?? wallScale(frame, frame.eye ?? EYE);
+  const straight = 1 - depth * (1 - wall);
+  if (!frame.lens) return straight;
+  // With the camera at the eye (Frame.lens), the camera's own: a thing `depth` of the floor's
+  // depth back is that much further from the eye. The two agree at the front and the back
+  // wall; between, the camera's is a little smaller.
+  const seen = 1 / (1 + depth * (1 / wall - 1));
+  return straight + (seen - straight) * frame.lens;
 }
 
 /** How far back (0 front .. 1 back wall) things are drawn at scale `k`: depthScale undone. */
 export function depthAtScale(frame: Frame, k: number) {
-  return (1 - k) / (1 - depthScale(frame, 1) || 1e-6);
+  const wall = depthScale(frame, 1);
+  if (!frame.lens) return (1 - k) / (1 - wall || 1e-6);
+  if (frame.lens >= 1) return (1 / k - 1) / (1 / wall - 1 || 1e-6);
+  // (Part way between the two: found by halving.)
+  let [lo, hi] = [-1, 2];
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (depthScale(frame, mid) > k) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * Where a thing goes in the three.js world for it to be drawn at (x, y) in the viewport (its
+ * foot, as project() puts it) and `depth` back, at its size on the page: its position and how
+ * much it is scaled up from that size. With the camera at the room's eye (Frame.camera) it
+ * stands at its real depth, as big as it really is there, along the eye's line through (x, y):
+ * the camera then draws it where the page has it, from the eye, with its top showing as the
+ * eye sees it. Otherwise it stays at the page's size, just behind the front at its depth for
+ * the depth test (as the crew are placed).
+ */
+export function atDepth(frame: Frame, x: number, y: number, depth: number) {
+  const c = frame.camera;
+  if (!c || frame.flat) return { x, y: -y, z: -depth * frame.depth * 3, scale: 1 };
+  const back = depth * floorDepth(frame);
+  const scale = (c.z + back) / c.z;
+  return { x: c.x + (x - c.x) * scale, y: -(c.y + (y - c.y) * scale), z: -back, scale };
 }
 
 /**

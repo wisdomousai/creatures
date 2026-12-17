@@ -806,7 +806,7 @@ export class Crew {
   /** Bring someone on now (the lab's buttons), or the next one due (from the roster); `on`
    * an edge of its own (a wall, the ceiling), if it has that one, and where along it; and,
    * walking in, from which end of it (else either; or up from below the front lip there)
-   * and how far back it keeps; or in by that door. */
+   * and how far back it keeps; or in by that door; or (`now`) there already. */
   async call(
     name?: string,
     on?: {
@@ -815,6 +815,8 @@ export class Crew {
       from?: 'start' | 'end' | 'below';
       depth?: number;
       door?: Door;
+      /** In its place at once, already standing there (no walking or rising in). */
+      now?: boolean;
     },
   ): Promise<Character | null> {
     const onStage = this.onStage();
@@ -838,6 +840,7 @@ export class Crew {
       const spot = edge && on?.s !== undefined ? { edge, s: on.s } : this.spot(member, edge);
       if (!spot) return null;
       member.enter(this.frame, spot.edge, spot.s, on?.from, on?.depth);
+      if (on?.now) member.appear();
       return member;
     } finally {
       this.loading.delete(name);
@@ -1167,6 +1170,8 @@ export class Crew {
     }
     this.box?.tick(dt);
     this.frame.back = this.back;
+    // (The camera at the room's eye, or on its way there, if the room has one.)
+    this.stage.aim(this.frame.camera ?? null);
     const env: Env = {
       frame: this.frame,
       pointer: this.pointer,

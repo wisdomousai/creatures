@@ -68,6 +68,7 @@ export { BEACON, RAINBOW } from './bolt';
  */
 export {
   Door,
+  atDepth,
   depthAtScale,
   depthScale,
   eyeDistance,
@@ -86,7 +87,7 @@ export { Piece, type Spot } from './set';
 export { KINDS as SET_KINDS, type Kind as SetKind } from './set-kinds';
 export { KINDS as PROP_KINDS, type Kind as PropKind } from './props';
 export { assetUrl } from './assets';
-export { Stage, pixelRatio, setOutlineViewport } from './stage';
+export { Stage, aimCamera, farEye, pixelRatio, setOutlineViewport } from './stage';
 export { Owl } from './owl';
 export { Tang } from './tang';
 
